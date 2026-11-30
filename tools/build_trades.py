@@ -12,6 +12,13 @@ service page for the service shell), so the shared head/header/footer are always
 whatever is currently deployed. It is idempotent: re-running it regenerates the four
 pages and leaves already-patched files alone.
 
+Photos (added Dec 2026): every post gets a card thumbnail, a hero image and a social
+share image from assets/img/blog/, named <slug>-card.webp (800x400), <slug>-hero.webp
+(1520x760) and <slug>-og.jpg (1200x630). The PHOTOS table below is the single list of
+which posts have them; add a row (and the three files) when you add a post. The image
+files are binary and have to be uploaded through GitHub's web UI; this script only
+writes the HTML that references them.
+
 Every Minnesota tax and licensing statement in the content below was taken from the
 named primary source on the date shown. Change nothing in those passages without
 re-reading the source.
@@ -52,9 +59,10 @@ def strip_ld(head, types):
 def ld(obj):
     return '<script type="application/ld+json">\n' + json.dumps(obj, indent=1, ensure_ascii=False) + '\n</script>'
 
-def build_head(donor_head, *, slug, title, desc, ld_blocks, strip):
+def build_head(donor_head, *, slug, title, desc, ld_blocks, strip, image=None):
     h = strip_ld(donor_head, strip)
     url = f"{SITE}/{slug}"
+    if image: h = set_social_image(h, slug, image)
     def e(x, quote=True):  # house style: plain apostrophes in attributes
         x = x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         return x.replace('"', "&quot;") if quote else x
@@ -82,6 +90,85 @@ def plain(html_):
     t = re.sub(r"<[^>]+>", "", html_)
     return html.unescape(re.sub(r"\s+", " ", t)).strip()
 
+# ----------------------------------------------------------------------------- photos
+IMG_DIR = "assets/img/blog"
+PHOTOS = {  # slug -> alt text for the hero (the card copy is decorative: its heading carries the meaning)
+    # All from Pexels under the Pexels License (free for commercial use, no attribution required);
+    # photographer and source recorded anyway. Derivatives are made by tools/make_photos.py.
+    "landscaping-bookkeeping-minnesota": dict(alt="A push mower cutting a lawn in low evening sun",
+        credit="Magic K", src="https://www.pexels.com/photo/a-person-using-a-lawn-mower-6728919/"),
+    "plumbing-heating-contractor-bookkeeping-minnesota": dict(alt="A plumber in work gloves fitting a valve to a radiator",
+        credit="Sergei Starostin", src="https://www.pexels.com/photo/professional-plumber-installing-a-radiator-pipe-29226620/"),
+    "moving-company-bookkeeping-minnesota": dict(alt="Two movers loading a sofa into the back of a moving van",
+        credit="RDNE Stock project", src="https://www.pexels.com/photo/man-in-blue-long-sleeve-shirt-sitting-on-green-car-seat-7464689/"),
+    "ramp-company-cards-small-business": dict(alt="A laptop showing a spending summary next to a stack of company cards",
+        credit="Nataliya Vaitkevich", src="https://www.pexels.com/photo/businessman-people-laptop-office-8062355/"),
+    "bookkeeping-habits-small-business": dict(alt="A hand working through monthly figures with a calculator, notebook and phone on a desk",
+        credit="kaboompics", src="https://www.pexels.com/photo/bookkeeper-writing-down-on-paper-while-using-calculator-4476375/"),
+    "quickbooks-online-vs-desktop-enterprise": dict(alt="A laptop open to a spreadsheet beside a row of binders",
+        credit="Mikhail Nilov", src="https://www.pexels.com/photo/a-person-with-a-laptop-8296982/"),
+    "small-business-kpis-to-watch-monthly": dict(alt="A printed page of charts held up next to a laptop and calculator",
+        credit="Jakub Zerdzicki", src="https://www.pexels.com/photo/man-hand-with-pencil-holding-sheet-with-graphs-20726163/"),
+}
+GENERIC_OG = f"{SITE}/assets/img/og-image.png"
+
+def og_url(slug):  return f"{SITE}/{IMG_DIR}/{slug}-og.jpg"
+
+def hero_html(slug, alt):
+    """Hero figure for the top of a post. Inline styles only, so it needs no stylesheet change
+    (CSS_VER stays at 4) and degrades to a plain full-width image without them."""
+    a = alt.replace("&", "&amp;").replace('"', "&quot;")
+    return (f'      <figure class="post-hero" style="margin:0 0 1.5rem;">\n'
+            f'        <img src="/{IMG_DIR}/{slug}-hero.webp" srcset="/{IMG_DIR}/{slug}-card.webp 800w, /{IMG_DIR}/{slug}-hero.webp 1520w" '
+            f'sizes="(min-width: 760px) 720px, calc(100vw - 40px)" width="1520" height="760" alt="{a}" fetchpriority="high" decoding="async" '
+            f'style="width:100%;height:auto;border-radius:16px;display:block;" />\n'
+            f'      </figure>\n')
+
+def card_img(slug):
+    # the wrapper is given display:block inline: as a grid container, .thumb would not let height:100% resolve
+    return (f'<img src="/{IMG_DIR}/{slug}-card.webp" width="800" height="400" alt="" loading="lazy" decoding="async" '
+            f'style="width:100%;height:100%;object-fit:cover;display:block;" />')
+
+def set_social_image(page, slug, alt):
+    """Point og:image, twitter:image, og:image:alt and the Article schema image at the post's own photo.
+    The AccountingService block's image is the business's and is left alone."""
+    u = og_url(slug); a = alt.replace("&", "&amp;").replace('"', "&quot;")
+    page = re.sub(r'(<meta property="og:image" content=")[^"]*(")', rf'\g<1>{u}\g<2>', page)
+    page = re.sub(r'(<meta name="twitter:image" content=")[^"]*(")', rf'\g<1>{u}\g<2>', page)
+    page = re.sub(r'(<meta property="og:image:alt" content=")[^"]*(")', rf'\g<1>{a}\g<2>', page)
+    def fix(m):
+        b = m.group(0)
+        return b.replace(GENERIC_OG, u) if '"@type": "Article"' in b else b
+    return re.sub(r'<script type="application/ld\+json">.*?</script>', fix, page, flags=re.S)
+
+META_ANCHOR = '      <p class="meta">By <a href="/about#paul-mansur">'
+
+def patch_legacy_posts():
+    """Give the posts this script does not generate the same hero and social image. Idempotent."""
+    changed = []
+    for slug, ph in PHOTOS.items():
+        if any(p["slug"] == slug for p in POSTS): continue
+        f = ROOT / f"{slug}.html"; s = f.read_text(encoding="utf-8")
+        if f"{slug}-hero.webp" in s: continue
+        assert s.count(META_ANCHOR) == 1, f"{slug}: byline anchor not unique"
+        s = s.replace(META_ANCHOR, hero_html(slug, ph["alt"]) + META_ANCHOR)
+        s = set_social_image(s, slug, ph["alt"])
+        f.write_text(s, encoding="utf-8"); changed.append(slug)
+    return changed
+
+def patch_blog_photos():
+    """Swap each blog card's icon header for its photo, for every card whose post has one. Idempotent."""
+    s = read("blog.html"); n = 0
+    def fix(m):
+        nonlocal n
+        block = m.group(0); slug = re.search(r'<h3><a href="/([^"]+)">', block)
+        if not slug or slug.group(1) not in PHOTOS or "-card.webp" in block: return block
+        n += 1
+        return re.sub(r'<div class="thumb">.*?</div>', lambda _: f'<div class="thumb" style="display:block;">{card_img(slug.group(1))}</div>', block, count=1, flags=re.S)
+    s2 = re.sub(r'<article class="card post-card reveal">.*?</article>', fix, s, flags=re.S)
+    if n: write("blog.html", s2)
+    return n
+
 # ----------------------------------------------------------------------------- posts
 AUTHOR_BOX = """      <aside class="author-box">
         <img src="assets/img/logo-140.webp" width="64" height="64" alt="" loading="lazy" />
@@ -94,6 +181,7 @@ AUTHOR_BOX = """      <aside class="author-box">
 def post_page(donor, *, slug, title, short, h1, desc, body_html, cta, footnote):
     sh = shell(donor)
     n = words(body_html); mins = max(4, round(n / 200))
+    photo = PHOTOS.get(slug); hero = hero_html(slug, photo["alt"]) if photo else ""
     main = f"""<main id="main" tabindex="-1">
   <section class="page-head">
     <div class="container article">
@@ -104,7 +192,7 @@ def post_page(donor, *, slug, title, short, h1, desc, body_html, cta, footnote):
 
   <section class="section">
     <div class="container article">
-      <p class="meta">By <a href="/about#paul-mansur">Paul Mansur, CPA (Inactive)</a> &middot; <time datetime="{TODAY}">{TODAY_LONG}</time> &middot; {CATEGORY} &middot; {mins} min read</p>
+{hero}      <p class="meta">By <a href="/about#paul-mansur">Paul Mansur, CPA (Inactive)</a> &middot; <time datetime="{TODAY}">{TODAY_LONG}</time> &middot; {CATEGORY} &middot; {mins} min read</p>
 
 {body_html}
 
@@ -118,7 +206,7 @@ def post_page(donor, *, slug, title, short, h1, desc, body_html, cta, footnote):
 </main>"""
     url = f"{SITE}/{slug}"
     article = {"@context": "https://schema.org", "@type": "Article", "headline": plain(h1), "description": desc,
-               "image": [f"{SITE}/assets/img/og-image.png"],
+               "image": [og_url(slug) if photo else GENERIC_OG],
                "author": {"@type": "Person", "@id": f"{SITE}/about#paul-mansur", "name": "Paul Mansur",
                           "honorificSuffix": "CPA (Inactive)", "url": f"{SITE}/about",
                           "sameAs": ["https://www.linkedin.com/in/josephmansur/"]},
@@ -127,7 +215,8 @@ def post_page(donor, *, slug, title, short, h1, desc, body_html, cta, footnote):
                "datePublished": TODAY, "dateModified": TODAY, "mainEntityOfPage": url,
                "articleSection": CATEGORY, "inLanguage": "en-US"}
     head = build_head(sh["head"], slug=slug, title=short, desc=desc, strip=["BreadcrumbList", "Article"],
-                      ld_blocks=[crumbs(("Home", SITE + "/"), ("Blog", SITE + "/blog"), (plain(h1), url)), article])
+                      ld_blocks=[crumbs(("Home", SITE + "/"), ("Blog", SITE + "/blog"), (plain(h1), url)), article],
+                      image=photo and photo["alt"])
     write(f"{slug}.html", sh["pre"] + head + sh["mid"] + main + sh["tail"])
     return n
 
@@ -457,7 +546,7 @@ def patch_menus():
     return changed
 
 POSTS = [  # slug, title (<title>/schema), h1, description, card blurb, cta, footnote
- dict(slug="landscaping-bookkeeping-minnesota", icon='<path d="M12 22V11"/><path d="M12 11c0-5 4-8 9-8-1 5-4 8-9 8z"/><path d="M12 16c0-4-3-6-7-6 1 4 3 6 7 6z"/>',
+ dict(slug="landscaping-bookkeeping-minnesota",
       title="Bookkeeping for Minnesota Landscaping Companies: Seasonality, Sales Tax and Job Costing",
       h1="Bookkeeping for Minnesota Landscaping Companies: Seasonality, Sales Tax and Job Costing",
       short="Bookkeeping for Minnesota Landscaping Companies",
@@ -465,7 +554,7 @@ POSTS = [  # slug, title (<title>/schema), h1, description, card blurb, cta, foo
       blurb="Mowing is taxable, plowing isn't, and a season has to carry a winter. How a landscaper's books should actually be built.",
       cta="Let's build books for your season", body=LANDSCAPING,
       footnote="Sales and use tax statements in this article follow the Minnesota Department of Revenue's Landscape Maintenance Services industry guide (last updated February 3, 2026) and its Contractors and Other Property Installers guide. Rules change and depend on your facts; confirm with the Department or your tax advisor before relying on them. This article is general information, not tax or legal advice."),
- dict(slug="plumbing-heating-contractor-bookkeeping-minnesota", icon='<path d="M12 22c4 0 7-3 7-7 0-3-2-5-3-7-1 2-2 3-3 3 0-3-1-6-4-8 0 4-4 6-4 11 0 4 3 8 7 8z"/>',
+ dict(slug="plumbing-heating-contractor-bookkeeping-minnesota",
       title="Bookkeeping for Minnesota Plumbing & Heating Contractors: Service vs. Install, Truck Stock and Sales Tax",
       h1="Bookkeeping for Minnesota Plumbing &amp; Heating Contractors: Service vs. Install, Truck Stock and Sales Tax",
       short="Bookkeeping for Minnesota Plumbing & Heating Contractors",
@@ -473,7 +562,7 @@ POSTS = [  # slug, title (<title>/schema), h1, description, card blurb, cta, foo
       blurb="Don't put sales tax on that furnace invoice. Service vs. install, truck stock, deposits and financing — books built for a Minnesota shop.",
       cta="Let's get your install invoicing right", body=PLUMBING,
       footnote="Sales and use tax statements in this article follow the Minnesota Department of Revenue's Contractors and Other Property Installers industry guide (General Contractors and Subcontractors section last updated June 18, 2024), its Contractor-Retailer guidelines and Sales Tax Fact Sheet 152. Rules change and depend on your facts; confirm with the Department or your tax advisor before relying on them. Licensing requirements are set by the Minnesota Department of Labor and Industry. This article is general information, not tax or legal advice."),
- dict(slug="moving-company-bookkeeping-minnesota", icon='<path d="M3 7h11v9H3z"/><path d="M14 10h4l3 3v3h-7z"/><circle cx="7" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
+ dict(slug="moving-company-bookkeeping-minnesota",
       title="Bookkeeping for Minnesota Moving Companies: Job Costing, Crews and the Permit You Need Before You Roll",
       h1="Bookkeeping for Minnesota Moving Companies: Job Costing, Crews and the Permit You Need Before You Roll",
       short="Bookkeeping for Minnesota Moving Companies",
@@ -494,9 +583,8 @@ def patch_blog(post_cards):
     write("blog.html", s); return True
 
 def card(p):
-    svg = f'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">{p["icon"]}</svg>'
     return f"""        <article class="card post-card reveal">
-          <div class="thumb">{svg}</div>
+          <div class="thumb" style="display:block;">{card_img(p["slug"])}</div>
           <div class="body">
             <p class="meta">{CATEGORY} &middot; <time datetime="{TODAY}">Nov 30, 2026</time></p>
             <h3><a href="/{p['slug']}">{p['h1']}</a></h3>
@@ -522,5 +610,7 @@ if __name__ == "__main__":
     menus = patch_menus()
     blog = patch_blog("\n".join(card(p) for p in POSTS))
     sm = patch_sitemap()
+    legacy = patch_legacy_posts(); cards = patch_blog_photos()
     for k, v in counts.items(): print(f"  {v:5} words  {k}.html")
     print(f"  menus patched on {len(menus)} pages; blog index {'updated' if blog else 'already current'}; sitemap {'updated' if sm else 'already current'}")
+    print(f"  photos: {len(legacy)} older posts given a hero + social image; {cards} blog cards switched to photos")
